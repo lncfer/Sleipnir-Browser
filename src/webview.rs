@@ -5,6 +5,8 @@ use crate::window::post;
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
+// Import explícito: tiene prioridad sobre el alias `Result<T>` que trae `webview2_com::*`.
+use std::result::Result;
 use std::sync::mpsc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
