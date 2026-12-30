@@ -55,10 +55,10 @@ impl View {
         .map_err(|e| format!("No se pudo crear la vista web: {e:?}"))?;
         let controller = rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         unsafe {
-           let web = controller
-    .CoreWebView2()
-    .map_err(|e| format!("No se pudo obtener CoreWebView2: {e:?}"))?;
-            
+            let web = match controller.CoreWebView2() {
+                Ok(w) => w,
+                Err(e) => return Err(format!("No se pudo obtener CoreWebView2: {e:?}")),
+            };
             if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
                 let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 22, G: 22, B: 26 });
             }
