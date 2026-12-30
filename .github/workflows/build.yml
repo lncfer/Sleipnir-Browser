@@ -11,4 +11,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Sleipnir-windows-x64
-          path: target/release/sleipnir-browser.exe
+          path: target/release/Sleipnir.exe
