@@ -1,9 +1,11 @@
 //! Estado del navegador y ejecución de comandos.
 use crate::blocker::Blocker;
+use crate::menu::{Action, TabMenu};
 use crate::storage::{SavedTab, Session, Store};
-use crate::tabs::{clamp_zoom, resolve_input, Tabs, HOME};
+use crate::tabs::{clamp_zoom, is_home, resolve_input, Tabs, HOME};
+use crate::vault::{origin_of, Vault};
 use crate::webview::{self, View};
-use crate::window::Fullscreen;
+use crate::window::{post, Fullscreen};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -14,7 +16,8 @@ use webview2_com::take_pwstr;
 use windows::core::{BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, IsIconic};
+use windows::core::Interface;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, IsIconic, IsZoomed, ShowWindow, SW_RESTORE};
 
 /// Máximo de pestañas cargadas a la vez; el resto se recarga al volver a ellas.
 const MAX_LIVE: usize = 4;
@@ -22,8 +25,39 @@ const SUSPEND_AFTER: Duration = Duration::from_secs(60);
 const TOOLBAR_HEIGHT: i32 = 80;
 const ZOOM_STEPS: [f64; 14] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
 
+/// Devuelve usuario y contraseña del formulario, solo si la página sigue en `origin`.
+const CAPTURE_JS: &str = r#"(origin) => {
+  if (location.origin !== origin) return null;
+  const visible = e => !e.disabled && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const fields = [...document.querySelectorAll('input')].filter(visible);
+  const pass = fields.find(e => e.type === 'password' && e.value);
+  if (!pass) return null;
+  const user = fields.slice(0, fields.indexOf(pass)).reverse()
+    .find(e => ['text', 'email', 'tel'].includes(e.type) && e.form === pass.form && e.value);
+  return { user: user ? user.value : '', password: pass.value };
+}"#;
+
+/// Rellena el formulario de acceso, solo si la página sigue en `origin`.
+const FILL_JS: &str = r#"(origin, user, password) => {
+  if (location.origin !== origin) return false;
+  const visible = e => !e.disabled && !e.readOnly && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const fields = [...document.querySelectorAll('input')].filter(visible);
+  const set = (e, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, v);
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const pass = fields.find(e => e.type === 'password');
+  const texts = (pass ? fields.slice(0, fields.indexOf(pass)).filter(e => e.form === pass.form) : fields)
+    .filter(e => ['text', 'email', 'tel'].includes(e.type));
+  const name = pass ? texts.pop() : texts.find(e => /user|email|login|usuario|correo/i.test(e.autocomplete + e.name + e.id + e.type));
+  if (name && user) set(name, user);
+  if (pass) set(pass, password);
+  return Boolean(pass || (name && user));
+}"#;
+
 #[derive(Clone, Copy)]
-pub enum Key { NewTab, CloseTab, Address, Favorite, Panel, NextTab, PrevTab, ZoomIn, ZoomOut, ZoomReset, Fullscreen }
+pub enum Key { Reload, NewTab, CloseTab, Address, Favorite, Panel, NextTab, PrevTab, ZoomIn, ZoomOut, ZoomReset, Fullscreen }
 
 pub enum Cmd {
     Ui(String),
@@ -40,6 +74,10 @@ pub enum Cmd {
     Tick,
     Save,
     Quit,
+    Menu(Action, u32),
+    /// Origen, usuario escrito en el panel y resultado de `CAPTURE_JS`.
+    Captured(String, String, String),
+    FillFailed,
 }
 
 struct Live {
@@ -64,6 +102,10 @@ pub struct App {
     fullscreen: Fullscreen,
     manual_fullscreen: bool,
     panel: bool,
+    /// El panel muestra contraseñas en vez de la biblioteca.
+    passwords: bool,
+    vault: Vault,
+    pending_menu: Option<TabMenu>,
     session_dirty: bool,
     last_state: String,
     quitting: bool,
@@ -81,6 +123,12 @@ impl App {
                 let _ = s.SetIsZoomControlEnabled(false);
             }
         }
+        // Soltar un enlace sobre la barra no debe poder reemplazarla.
+        unsafe {
+            if let Ok(c4) = ui.controller.cast::<ICoreWebView2Controller4>() {
+                let _ = c4.SetAllowExternalDrop(false);
+            }
+        }
         webview::messages(&ui).map_err(|e| e.to_string())?;
         webview::keyboard(&ui).map_err(|e| e.to_string())?;
         unsafe {
@@ -93,6 +141,9 @@ impl App {
         let mut active = 0;
         for (i, t) in session.tabs.iter().enumerate() {
             let id = tabs.add(&t.url, &t.title, t.pinned, t.zoom);
+            if let Some(tab) = tabs.get_mut(id) {
+                tab.muted = t.muted;
+            }
             if i == session.active {
                 active = id;
             }
@@ -105,6 +156,7 @@ impl App {
         let mut app = App {
             hwnd,
             env,
+            vault: Vault::new(&store.dir),
             ui,
             ui_ready: false,
             tabs,
@@ -115,6 +167,8 @@ impl App {
             fullscreen: Fullscreen::default(),
             manual_fullscreen: false,
             panel: false,
+            passwords: false,
+            pending_menu: None,
             session_dirty: false,
             last_state: String::new(),
             quitting: false,
@@ -164,6 +218,14 @@ impl App {
             Cmd::FocusPage => self.focus_page(),
             Cmd::Tick => self.tick(),
             Cmd::Save => self.save(),
+            Cmd::Menu(action, id) => self.menu_action(action, id),
+            Cmd::Captured(origin, user, result) => self.vault_captured(&origin, &user, &result),
+            Cmd::FillFailed => {
+                if !self.panel {
+                    self.toggle_panel(true);
+                }
+                self.notice("No encontré un formulario de acceso en esta página.");
+            }
             Cmd::Quit => {
                 self.save();
                 self.quitting = true;
@@ -211,6 +273,7 @@ impl App {
                     unsafe {
                         let _ = live.view.controller.SetZoomFactor(tab.zoom);
                     }
+                    live.view.set_muted(self.is_muted(tab.muted, &tab.url));
                     live.view.navigate(&tab.url);
                     self.live.insert(id, live);
                 }
@@ -268,6 +331,10 @@ impl App {
                 t.title = title.clone();
                 self.session_dirty = true;
                 self.store.visit(&url, &title);
+                let muted = t.muted;
+                if let Some(l) = self.live.get(&id) {
+                    l.view.set_muted(self.is_muted(muted, &url));
+                }
             }
         }
     }
@@ -277,7 +344,8 @@ impl App {
     }
 
     fn focus_page(&self) {
-        if let Some(v) = self.active_view() {
+        let view = if self.panel { Some(&self.ui) } else { self.active_view() };
+        if let Some(v) = view {
             unsafe {
                 let _ = v.controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
@@ -343,7 +411,13 @@ impl App {
                     .tabs
                     .list
                     .iter()
-                    .map(|t| SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned, zoom: t.zoom })
+                    .map(|t| SavedTab {
+                        url: t.url.clone(),
+                        title: t.title.clone(),
+                        pinned: t.pinned,
+                        zoom: t.zoom,
+                        muted: t.muted,
+                    })
                     .collect(),
             };
             self.session_dirty = !self.store.save("sesion.json", &session);
@@ -371,7 +445,7 @@ impl App {
     }
 
     fn toggle_favorite(&mut self) {
-        if let Some(t) = self.tabs.get(self.tabs.active) {
+        if let Some(t) = self.tabs.get(self.tabs.active).filter(|t| !is_home(&t.url)) {
             self.store.toggle_favorite(&t.url, &t.title);
         }
         if self.panel {
@@ -379,8 +453,10 @@ impl App {
         }
     }
 
-    fn toggle_panel(&mut self) {
-        self.panel = !self.panel && !self.is_fullscreen();
+    /// Abre el panel pedido; si ya estaba a la vista, lo cierra.
+    fn toggle_panel(&mut self, passwords: bool) {
+        self.panel = !(self.panel && self.passwords == passwords) && !self.is_fullscreen();
+        self.passwords = passwords;
         self.layout();
         if self.panel {
             self.send_panel();
@@ -392,6 +468,10 @@ impl App {
 
     fn key(&mut self, key: Key) {
         match key {
+            Key::Reload => {
+                let id = self.tabs.active;
+                self.reload(id);
+            }
             Key::NewTab => self.open(HOME),
             Key::CloseTab => self.close(self.tabs.active),
             Key::Address => {
@@ -403,7 +483,7 @@ impl App {
                 }
             }
             Key::Favorite => self.toggle_favorite(),
-            Key::Panel => self.toggle_panel(),
+            Key::Panel => self.toggle_panel(false),
             Key::NextTab => self.activate(self.tabs.neighbor(1)),
             Key::PrevTab => self.activate(self.tabs.neighbor(-1)),
             Key::ZoomIn => self.set_zoom(1),
@@ -436,11 +516,7 @@ impl App {
             "new" => self.key(Key::NewTab),
             "select" => self.activate(id),
             "close" => self.close(id),
-            "duplicate" => {
-                if let Some(url) = self.tabs.get(id).map(|t| t.url.clone()) {
-                    self.open(&url);
-                }
-            }
+            "tabMenu" => self.pending_menu = self.tab_menu(id),
             "pin" => {
                 self.tabs.toggle_pin(id);
                 self.session_dirty = true;
@@ -471,18 +547,30 @@ impl App {
                     }
                 }
             }
-            "reload" => {
-                if let Some(v) = self.active_view() {
-                    unsafe {
-                        let _ = v.web.Reload();
-                    }
-                }
-            }
+            "reload" => self.key(Key::Reload),
             "zoomIn" => self.set_zoom(1),
             "zoomOut" => self.set_zoom(-1),
             "zoomReset" => self.set_zoom(0),
             "star" => self.toggle_favorite(),
-            "panel" => self.toggle_panel(),
+            "panel" => self.toggle_panel(false),
+            "vault" => self.toggle_panel(true),
+            "vaultSave" => self.vault_capture(value),
+            "vaultFill" => self.vault_fill(m["origin"].as_str().unwrap_or(""), value),
+            "vaultAdd" => {
+                let origin = m["origin"].as_str().unwrap_or("");
+                self.vault_put(origin, value, m["password"].as_str().unwrap_or(""));
+            }
+            "vaultDelete" => {
+                let result = self.vault.remove(m["origin"].as_str().unwrap_or(""), value);
+                self.send_panel();
+                if let Err(e) = result {
+                    self.notice(&e);
+                }
+            }
+            "unread" => {
+                self.store.remove_reading(value);
+                self.send_panel();
+            }
             "unstar" => {
                 self.store.toggle_favorite(value, "");
                 self.send_panel();
@@ -511,7 +599,202 @@ impl App {
 
     fn send_panel(&self) {
         let history: Vec<_> = self.store.history.iter().rev().take(300).collect();
-        self.send(&json!({ "type": "panel", "favorites": self.store.favorites, "history": history }));
+        self.send(&json!({
+            "type": "panel",
+            "favorites": self.store.favorites,
+            "reading": self.store.reading,
+            "history": history,
+        }));
+        if self.passwords {
+            // A la barra solo van sitio y usuario: las contraseñas no salen de Rust.
+            match self.vault.list() {
+                Ok(list) => {
+                    let list: Vec<Value> = list.iter().map(|c| json!({ "origin": c.origin, "user": c.user })).collect();
+                    let origin = self.page_origin().unwrap_or_default();
+                    self.send(&json!({ "type": "vault", "origin": origin, "entries": list }));
+                }
+                Err(e) => self.notice(&e),
+            }
+        }
+    }
+
+    fn notice(&self, text: &str) {
+        self.send(&json!({ "type": "notice", "text": text }));
+    }
+
+    /// Origen de la página activa (nunca el de la nueva pestaña interna).
+    fn page_origin(&self) -> Option<String> {
+        let url = self.active_view()?.source();
+        if is_home(&url) {
+            return None;
+        }
+        origin_of(&url)
+    }
+
+    fn vault_capture(&mut self, typed_user: &str) {
+        let Some(origin) = self.page_origin() else {
+            return self.notice("Esta página no admite contraseñas.");
+        };
+        let Some(view) = self.active_view() else { return };
+        let js = format!("({CAPTURE_JS})({})", Value::from(origin.as_str()));
+        let user = typed_user.to_string();
+        view.eval(&js, move |result| post(Cmd::Captured(origin, user, result)));
+    }
+
+    fn vault_captured(&mut self, origin: &str, typed_user: &str, result: &str) {
+        let found: Value = serde_json::from_str(result).unwrap_or(Value::Null);
+        let password = found["password"].as_str().unwrap_or("");
+        let user = found["user"].as_str().filter(|u| !u.is_empty()).unwrap_or(typed_user);
+        if password.is_empty() {
+            self.notice("No hay ninguna contraseña escrita en la página. Escríbela y pulsa Guardar antes de iniciar sesión.");
+        } else if user.is_empty() {
+            self.notice("No encontré el usuario en la página: escríbelo en la casilla Usuario y vuelve a pulsar.");
+        } else {
+            self.vault_put(origin, user, password);
+        }
+    }
+
+    fn vault_put(&mut self, origin: &str, user: &str, password: &str) {
+        let text = match self.vault.put(origin, user, password) {
+            Ok(saved) => format!("Guardada para {saved}"),
+            Err(e) => e,
+        };
+        self.send_panel();
+        self.notice(&text);
+    }
+
+    /// Autocompleta solo si la credencial es exactamente del origen de la página activa.
+    fn vault_fill(&mut self, origin: &str, user: &str) {
+        if self.page_origin().as_deref() != Some(origin) {
+            return self.notice("Esa contraseña es de otro sitio: no se rellena.");
+        }
+        let found = match self.vault.find(origin) {
+            Ok(list) => list.into_iter().find(|c| c.user == user),
+            Err(e) => return self.notice(&e),
+        };
+        let Some(found) = found else { return };
+        self.panel = false;
+        self.layout();
+        self.focus_page();
+        let Some(view) = self.active_view() else { return };
+        let js = format!(
+            "({FILL_JS})({}, {}, {})",
+            Value::from(origin),
+            Value::from(found.user),
+            Value::from(found.password)
+        );
+        view.eval(&js, |result| {
+            if result != "true" {
+                post(Cmd::FillFailed);
+            }
+        });
+    }
+
+    fn reload(&mut self, id: u32) {
+        // Una pestaña descargada de memoria se cargará de nuevo al seleccionarla.
+        let Some(l) = self.live.get_mut(&id) else { return };
+        if l.suspended {
+            l.view.resume();
+            l.suspended = false;
+            l.used = Instant::now();
+        }
+        unsafe {
+            let _ = l.view.web.Reload();
+        }
+    }
+
+    fn is_muted(&self, tab_muted: bool, url: &str) -> bool {
+        tab_muted || origin_of(url).is_some_and(|o| self.store.is_muted_site(&o))
+    }
+
+    fn apply_mute(&self) {
+        for (id, l) in &self.live {
+            if let Some(t) = self.tabs.get(*id) {
+                l.view.set_muted(self.is_muted(t.muted, &t.url));
+            }
+        }
+    }
+
+    fn tab_menu(&self, id: u32) -> Option<TabMenu> {
+        let t = self.tabs.get(id)?;
+        let web_page = !is_home(&t.url);
+        Some(TabMenu {
+            tab: id,
+            pinned: t.pinned,
+            muted: t.muted,
+            site_muted: origin_of(&t.url).filter(|_| web_page).map(|o| self.store.is_muted_site(&o)),
+            can_read_later: web_page && !self.store.reading.iter().any(|e| e.url == t.url),
+            can_close_duplicates: !self.tabs.duplicates(id).is_empty(),
+            can_close_others: !self.tabs.others(id).is_empty(),
+            can_close_right: !self.tabs.right_of(id).is_empty(),
+            can_restore: unsafe { IsZoomed(self.hwnd) }.as_bool(),
+            can_bookmark_all: self.tabs.list.iter().any(|t| !is_home(&t.url)),
+        })
+    }
+
+    pub fn take_menu(&mut self) -> Option<TabMenu> {
+        self.pending_menu.take()
+    }
+
+    fn close_many(&mut self, ids: Vec<u32>, fallback: u32) {
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.live.remove(id);
+        }
+        self.tabs.close_many(&ids, fallback);
+        self.session_dirty = true;
+        let active = self.tabs.active;
+        self.activate(active);
+    }
+
+    fn menu_action(&mut self, action: Action, id: u32) {
+        let Some(tab) = self.tabs.get(id).cloned() else { return };
+        match action {
+            Action::NewRight => {
+                let new = self.tabs.insert_right(id, HOME);
+                self.activate(new);
+            }
+            Action::Reload => self.reload(id),
+            Action::Duplicate => self.open(&tab.url),
+            Action::Pin => {
+                self.tabs.toggle_pin(id);
+                self.session_dirty = true;
+            }
+            Action::Mute => {
+                if let Some(t) = self.tabs.get_mut(id) {
+                    t.muted = !t.muted;
+                    self.session_dirty = true;
+                }
+                self.apply_mute();
+            }
+            Action::MuteSite => {
+                if let Some(origin) = origin_of(&tab.url) {
+                    self.store.toggle_muted_site(&origin);
+                    self.apply_mute();
+                }
+            }
+            Action::ReadLater => {
+                self.store.add_reading(&tab.url, &tab.title);
+                if self.panel {
+                    self.send_panel();
+                }
+            }
+            Action::Close => self.close(id),
+            Action::CloseDuplicates => self.close_many(self.tabs.duplicates(id), id),
+            Action::CloseOthers => self.close_many(self.tabs.others(id), id),
+            Action::CloseRight => self.close_many(self.tabs.right_of(id), id),
+            Action::Restore => unsafe {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            },
+            Action::BookmarkAll => {
+                self.store.add_favorites(self.tabs.list.iter().map(|t| (t.url.as_str(), t.title.as_str())));
+                if self.panel {
+                    self.send_panel();
+                }
+            }
+        }
     }
 
     /// Envía el estado a la barra solo si cambió.
@@ -533,13 +816,27 @@ impl App {
             .tabs
             .list
             .iter()
-            .map(|t| json!({ "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned, "active": t.id == active }))
+            .map(|t| {
+                let home = is_home(&t.url);
+                json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "url": if home { "" } else { t.url.as_str() },
+                    "home": home,
+                    "pinned": t.pinned,
+                    "muted": self.is_muted(t.muted, &t.url),
+                    "active": t.id == active,
+                })
+            })
             .collect();
         let state = json!({
             "type": "state",
             "tabs": tabs,
             "panel": self.panel,
-            "url": current.map(|t| t.url.as_str()).unwrap_or(""),
+            "vault": self.panel && self.passwords,
+            "id": active,
+            "home": current.is_some_and(|t| is_home(&t.url)),
+            "url": current.map(|t| t.url.as_str()).filter(|u| !is_home(u)).unwrap_or(""),
             "zoom": current.map(|t| (t.zoom * 100.0).round() as u32).unwrap_or(100),
             "starred": current.is_some_and(|t| self.store.is_favorite(&t.url)),
             "back": back.as_bool(),

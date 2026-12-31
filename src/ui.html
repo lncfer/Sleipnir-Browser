@@ -24,11 +24,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .title{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tab button{min-width:20px;width:20px;height:20px;padding:0;border-radius:6px}
 .tab button svg{width:12px;height:12px}
-#bar,#menu{display:flex;align-items:center;gap:3px;height:42px;flex:none;padding:0 8px}
-#menu{display:none;justify-content:flex-start;gap:8px}
-body.menu #bar{display:none}
-body.menu #menu{display:flex}
-#menu button{background:var(--surface);padding:0 14px}
+#bar{display:flex;align-items:center;gap:3px;height:42px;flex:none;padding:0 8px}
 #url{flex:1;min-width:80px;height:30px;margin:0 6px;padding:0 14px;border:1px solid transparent;border-radius:10px;background:var(--surface);color:var(--text);font:inherit;outline:none}
 #url:focus{border-color:var(--accent)}
 #progress{height:2px;margin-top:-2px;flex:none}
@@ -36,6 +32,19 @@ body.menu #menu{display:flex}
 #zoom{min-width:44px;color:var(--muted)}
 #panel{display:none;flex:1;min-height:0;gap:20px;padding:14px 24px;border-top:1px solid var(--hover)}
 body.panel #panel{display:flex}
+body.vault #panel{display:none}
+#vault{display:none;flex:1;min-height:0;gap:20px;padding:14px 24px;border-top:1px solid var(--hover)}
+body.vault #vault{display:flex}
+#vault input{height:30px;padding:0 12px;border:1px solid transparent;border-radius:9px;background:var(--surface);color:var(--text);font:inherit;outline:none}
+#vault input:focus{border-color:var(--accent)}
+#vault form{display:flex;flex-direction:column;gap:8px}
+#vault form button,.row .act{background:var(--surface);padding:0 12px}
+.row .act:disabled{display:none}
+#notice{color:var(--accent);min-height:18px;user-select:text}
+#where{color:var(--muted);overflow-wrap:anywhere}
+.mute{flex:none;width:13px;height:13px;color:var(--muted)}
+.tab.pinned{position:relative}
+.tab.pinned .mute{position:absolute;right:1px;bottom:1px;width:11px;height:11px}
 section{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
 h2{font-size:14px;font-weight:600;display:flex;justify-content:space-between;align-items:center;height:28px}
 .rows{overflow:auto;flex:1}
@@ -51,7 +60,7 @@ h2{font-size:14px;font-weight:600;display:flex;justify-content:space-between;ali
 <div id="bar">
   <button data-cmd="back" id="back" title="Atrás"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
   <button data-cmd="forward" id="forward" title="Adelante"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
-  <button data-cmd="reload" title="Recargar (F5)"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></svg></button>
+  <button data-cmd="reload" title="Recargar (F5 o Ctrl+R)"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></svg></button>
   <input id="url" spellcheck="false" placeholder="Buscar en Google o escribir una dirección">
   <button data-cmd="shield" id="shield" title="Bloqueador de anuncios"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="count"></span></button>
   <button data-cmd="pinActive" id="pin" title="Fijar o desfijar pestaña"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 4H7l3-4zM12 14v6"/></svg></button>
@@ -59,23 +68,34 @@ h2{font-size:14px;font-weight:600;display:flex;justify-content:space-between;ali
   <button data-cmd="zoomOut" title="Alejar (Ctrl -)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
   <button data-cmd="zoomReset" id="zoom" title="Restablecer zoom (Ctrl 0)">100%</button>
   <button data-cmd="zoomIn" title="Acercar (Ctrl +)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-  <button data-cmd="panel" id="panelBtn" title="Favoritos e historial (Ctrl+H)"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
-</div>
-<div id="menu">
-  <button data-menu="pin" id="menuPin">Fijar pestaña</button>
-  <button data-menu="duplicate">Duplicar</button>
-  <button data-menu="close">Cerrar pestaña</button>
-  <button data-menu="">Cancelar</button>
+  <button data-cmd="vault" id="vaultBtn" title="Contraseñas"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/></svg></button>
+  <button data-cmd="panel" id="panelBtn" title="Favoritos, lectura e historial (Ctrl+H)"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
 </div>
 <div id="progress"></div>
 <div id="panel">
   <section><h2>Favoritos</h2><div class="rows" id="favs"></div></section>
+  <section><h2>Lista de lectura</h2><div class="rows" id="reading"></div></section>
   <section><h2>Historial <button id="clear">Borrar todo</button></h2><input id="search" placeholder="Buscar en el historial"><div class="rows" id="hist"></div></section>
+</div>
+<div id="vault">
+  <section>
+    <h2>Guardar contraseña</h2>
+    <div id="where"></div>
+    <form id="add" autocomplete="off">
+      <input id="vSite" placeholder="Sitio (https://ejemplo.com)" spellcheck="false">
+      <input id="vUser" placeholder="Usuario o correo" spellcheck="false">
+      <input id="vPass" type="password" placeholder="Contraseña">
+      <button>Guardar lo escrito aquí</button>
+      <button type="button" id="grab">Guardar desde la página actual</button>
+    </form>
+    <div id="notice"></div>
+  </section>
+  <section><h2>Contraseñas guardadas</h2><input id="vSearch" placeholder="Buscar por sitio o usuario"><div class="rows" id="creds"></div></section>
 </div>
 <script>
 const $ = id => document.getElementById(id);
 const send = (cmd, extra) => window.chrome.webview.postMessage(JSON.stringify({cmd, ...extra}));
-let state = {tabs: []}, data = {favorites: [], history: []}, menuTab = 0;
+let state = {tabs: []}, data = {favorites: [], reading: [], history: []}, vault = {origin: '', entries: []};
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -84,6 +104,7 @@ const el = (tag, cls, text) => {
   return e;
 };
 const letter = t => {
+  if (t.home) return 'S';
   try { return new URL(t.url).hostname.replace(/^www\./, '')[0].toUpperCase(); }
   catch { return (t.title || '?')[0].toUpperCase(); }
 };
@@ -93,31 +114,39 @@ const closeIcon = () => {
   return b;
 };
 
+const muteIcon = () => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('class', 'mute');
+  s.innerHTML = '<path d="M5 9h4l5-4v14l-5-4H5zM17 9l5 6M22 9l-5 6"/>';
+  return s;
+};
+
 function renderTabs() {
   $('list').replaceChildren(...state.tabs.map(t => {
     const d = el('div', 'tab' + (t.active ? ' active' : '') + (t.pinned ? ' pinned' : ''));
     d.title = t.title || t.url;
     d.append(el('span', 'chip', letter(t)));
+    const mute = t.muted ? muteIcon() : null;
     if (!t.pinned) {
       const x = closeIcon();
       x.onmousedown = e => e.stopPropagation();
       x.onclick = () => send('close', {id: t.id});
-      d.append(el('span', 'title', t.title || t.url), x);
-    }
+      d.append(el('span', 'title', t.title || t.url));
+      if (mute) d.append(mute);
+      d.append(x);
+    } else if (mute) d.append(mute);
     d.onmousedown = e => {
       if (e.button === 0) send('select', {id: t.id});
       if (e.button === 1) { e.preventDefault(); send('close', {id: t.id}); }
     };
-    d.oncontextmenu = () => {
-      menuTab = t.id;
-      $('menuPin').textContent = t.pinned ? 'Desfijar pestaña' : 'Fijar pestaña';
-      document.body.classList.add('menu');
-    };
+    d.oncontextmenu = () => send('tabMenu', {id: t.id});
     return d;
   }));
 }
 
 function row(item, removable) {
+  // removable: comando que quita la fila, o vacío para el historial.
   const r = el('div', 'row');
   if (!removable) r.append(el('small', '', new Date(item.time * 1000).toLocaleString('es', {dateStyle: 'short', timeStyle: 'short'})));
   r.append(el('span', 'title', item.title || item.url));
@@ -126,7 +155,7 @@ function row(item, removable) {
   r.onauxclick = e => { if (e.button === 1) send('openNew', {value: item.url}); };
   if (removable) {
     const x = closeIcon();
-    x.onclick = e => { e.stopPropagation(); send('unstar', {value: item.url}); };
+    x.onclick = e => { e.stopPropagation(); send(removable, {value: item.url}); };
     r.append(x);
   }
   return r;
@@ -134,14 +163,44 @@ function row(item, removable) {
 const fill = (node, rows) => node.replaceChildren(...(rows.length ? rows : [el('div', 'empty', 'Nada por aquí todavía')]));
 function renderPanel() {
   const q = $('search').value.toLowerCase();
-  fill($('favs'), data.favorites.map(f => row(f, true)));
-  fill($('hist'), data.history.filter(h => (h.title + h.url).toLowerCase().includes(q)).map(h => row(h, false)));
+  fill($('favs'), data.favorites.map(f => row(f, 'unstar')));
+  fill($('reading'), data.reading.map(f => row(f, 'unread')));
+  fill($('hist'), data.history.filter(h => (h.title + h.url).toLowerCase().includes(q)).map(h => row(h, '')));
+}
+
+function credential(c) {
+  const r = el('div', 'row');
+  const key = {origin: c.origin, value: c.user};
+  const use = el('button', 'act', 'Rellenar');
+  use.disabled = c.origin !== vault.origin;
+  use.onclick = () => send('vaultFill', key);
+  const del = el('button', 'act', 'Borrar');
+  del.onclick = () => {
+    if (del.textContent === '¿Seguro?') send('vaultDelete', key);
+    else del.textContent = '¿Seguro?';
+  };
+  r.append(el('span', 'title', c.origin), el('small', '', c.user), use, del);
+  return r;
+}
+function renderVault() {
+  const q = $('vSearch').value.toLowerCase();
+  const here = c => c.origin === vault.origin;
+  const list = vault.entries.filter(c => (c.origin + ' ' + c.user).toLowerCase().includes(q));
+  list.sort((a, b) => here(b) - here(a) || a.origin.localeCompare(b.origin));
+  fill($('creds'), list.map(credential));
+  $('where').textContent = vault.origin ? 'Página actual: ' + vault.origin : 'La página actual no admite contraseñas.';
+  $('grab').disabled = !vault.origin;
 }
 
 window.chrome.webview.addEventListener('message', ({data: m}) => {
   if (m.type === 'focus') { $('url').focus(); $('url').select(); return; }
   if (m.type === 'panel') { data = m; renderPanel(); return; }
-  const changedTab = state.url !== m.url;
+  if (m.type === 'vault') {
+    if (!$('vSite').value || $('vSite').value === vault.origin) $('vSite').value = m.origin;
+    vault = m; renderVault(); return;
+  }
+  if (m.type === 'notice') { $('notice').textContent = m.text; return; }
+  const changedTab = state.url !== m.url || state.id !== m.id;
   state = m;
   renderTabs();
   if (document.activeElement !== $('url') || changedTab) $('url').value = m.url;
@@ -152,8 +211,12 @@ window.chrome.webview.addEventListener('message', ({data: m}) => {
   $('pin').classList.toggle('on', !!m.tabs.find(t => t.active && t.pinned));
   $('shield').classList.toggle('on', m.adblock);
   $('count').textContent = m.adblock && m.blocked ? m.blocked : '';
-  $('panelBtn').classList.toggle('on', m.panel);
+  $('star').disabled = m.home;
+  $('panelBtn').classList.toggle('on', m.panel && !m.vault);
+  $('vaultBtn').classList.toggle('on', m.vault);
   document.body.classList.toggle('panel', m.panel);
+  document.body.classList.toggle('vault', m.vault);
+  if (!m.vault) { for (const id of ['vSite', 'vUser', 'vPass', 'vSearch']) $(id).value = ''; $('notice').textContent = ''; }
   document.body.classList.toggle('loading', m.loading);
 });
 
@@ -163,22 +226,23 @@ document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => {
     if (t) send('pin', {id: t.id});
   } else send(b.dataset.cmd);
 });
-document.querySelectorAll('[data-menu]').forEach(b => b.onclick = () => {
-  document.body.classList.remove('menu');
-  if (b.dataset.menu) send(b.dataset.menu, {id: menuTab});
-});
 $('url').onfocus = () => setTimeout(() => $('url').select());
 $('url').onkeydown = e => {
   if (e.key === 'Enter') { send('go', {value: $('url').value}); $('url').blur(); }
   if (e.key === 'Escape') { $('url').value = state.url; $('url').blur(); }
 };
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  document.body.classList.remove('menu');
-  if (state.panel) send('panel');
+  if (e.key === 'Escape' && state.panel) send(state.vault ? 'vault' : 'panel');
 });
 document.addEventListener('contextmenu', e => e.preventDefault());
 $('search').oninput = renderPanel;
+$('vSearch').oninput = renderVault;
+$('add').onsubmit = e => {
+  e.preventDefault();
+  send('vaultAdd', {origin: $('vSite').value, value: $('vUser').value, password: $('vPass').value});
+  $('vPass').value = '';
+};
+$('grab').onclick = () => send('vaultSave', {value: $('vUser').value});
 $('clear').onclick = () => {
   if ($('clear').textContent === '¿Seguro?') { send('clearHistory'); $('clear').textContent = 'Borrar todo'; }
   else $('clear').textContent = '¿Seguro?';

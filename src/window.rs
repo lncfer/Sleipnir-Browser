@@ -1,5 +1,6 @@
 //! Ventana Win32, bucle de mensajes, cola de comandos y pantalla completa.
 use crate::app::{App, Cmd};
+use crate::menu;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -18,6 +19,7 @@ thread_local! {
     static MAIN: Cell<isize> = const { Cell::new(0) };
     static QUEUE: RefCell<VecDeque<Cmd>> = RefCell::new(VecDeque::new());
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn main_hwnd() -> HWND {
@@ -38,20 +40,32 @@ pub fn post(cmd: Cmd) {
 }
 
 fn drain() {
-    APP.with(|cell| {
+    let pending = APP.with(|cell| {
         // Si ya se está procesando, el bucle exterior recogerá lo pendiente.
-        let Ok(mut guard) = cell.try_borrow_mut() else { return };
-        let Some(app) = guard.as_mut() else { return };
+        let Ok(mut guard) = cell.try_borrow_mut() else { return None };
+        let app = guard.as_mut()?;
         while let Some(cmd) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
             app.handle(cmd);
         }
         app.refresh_ui();
+        app.take_menu()
     });
+    // El menú tiene su propio bucle de mensajes: se abre sin retener el estado.
+    if let Some(request) = pending {
+        MENU_OPEN.with(|m| m.set(true));
+        let action = menu::show(main_hwnd(), &request);
+        MENU_OPEN.with(|m| m.set(false));
+        if let Some(action) = action {
+            post(Cmd::Menu(action, request.tab));
+        }
+        // El menú dejó el foco en la ventana: devolverlo para que sigan los atajos.
+        post(Cmd::FocusPage);
+    }
 }
 
 pub fn show_error(msg: &str) {
     unsafe {
-        MessageBoxW(None, &HSTRING::from(msg), w!("Ligero"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(msg), w!("Sleipnir"), MB_OK | MB_ICONERROR);
     }
 }
 
@@ -60,7 +74,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_COMMANDS => drain(),
         WM_SIZE => post(Cmd::Layout),
         WM_MOVE => post(Cmd::Moved),
-        WM_SETFOCUS => post(Cmd::FocusPage),
+        WM_SETFOCUS => {
+            if !MENU_OPEN.with(Cell::get) {
+                post(Cmd::FocusPage);
+            }
+        }
         WM_TIMER => post(Cmd::Tick),
         WM_CLOSE => post(Cmd::Quit),
         WM_ENDSESSION => post(Cmd::Save),
@@ -115,7 +133,7 @@ pub fn run() -> Result<(), String> {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(err)?;
 
         let instance = HINSTANCE::from(GetModuleHandleW(None).map_err(err)?);
-        let class = w!("LigeroWindow");
+        let class = w!("SleipnirWindow");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
@@ -127,13 +145,14 @@ pub fn run() -> Result<(), String> {
         };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0), class, w!("Ligero"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            WINDOW_EX_STYLE(0), class, w!("Sleipnir"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720, None, None, Some(instance), None,
         ).map_err(err)?;
         MAIN.with(|m| m.set(hwnd.0 as isize));
         let dark = BOOL(1);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const BOOL as *const c_void, size_of::<BOOL>() as u32);
+        menu::enable_dark_mode();
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
 
         let app = App::new(hwnd)?;

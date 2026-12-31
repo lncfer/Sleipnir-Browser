@@ -4,8 +4,11 @@
 mod blocker;
 mod storage;
 mod tabs;
+mod vault;
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod menu;
 #[cfg(windows)]
 mod webview;
 #[cfg(windows)]
@@ -20,5 +23,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Ligero solo funciona en Windows.");
+    eprintln!("Sleipnir solo funciona en Windows.");
 }

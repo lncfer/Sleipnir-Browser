@@ -1,6 +1,12 @@
 //! Modelo de pestañas (sin dependencias). Invariante: las fijadas van primero.
 
-pub const HOME: &str = "https://www.google.com";
+/// Página interna de nueva pestaña. `.invalid` está reservado: nunca sale a la red.
+pub const HOME: &str = "https://sleipnir.invalid/";
+const SEARCH: &str = "https://www.google.com/search?q=";
+
+pub fn is_home(url: &str) -> bool {
+    url.starts_with(HOME)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tab {
@@ -9,6 +15,7 @@ pub struct Tab {
     pub title: String,
     pub pinned: bool,
     pub zoom: f64,
+    pub muted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -28,10 +35,59 @@ impl Tabs {
             title: title.to_string(),
             pinned,
             zoom: clamp_zoom(zoom),
+            muted: false,
         };
         let at = if pinned { self.pinned_count() } else { self.list.len() };
         self.list.insert(at, tab);
         self.next_id
+    }
+
+    /// Nueva pestaña justo a la derecha de `of`, sin romper el grupo de fijadas.
+    pub fn insert_right(&mut self, of: u32, url: &str) -> u32 {
+        let id = self.add(url, "Nueva pestaña", false, 1.0);
+        if let Some(i) = self.index(of) {
+            if let Some(tab) = self.list.pop() {
+                let at = (i + 1).max(self.pinned_count()).min(self.list.len());
+                self.list.insert(at, tab);
+            }
+        }
+        id
+    }
+
+    /// Las demás pestañas sin fijar.
+    pub fn others(&self, keep: u32) -> Vec<u32> {
+        self.list.iter().filter(|t| !t.pinned && t.id != keep).map(|t| t.id).collect()
+    }
+
+    /// Pestañas sin fijar a la derecha de `id`.
+    pub fn right_of(&self, id: u32) -> Vec<u32> {
+        let Some(i) = self.index(id) else { return Vec::new() };
+        self.list[i + 1..].iter().filter(|t| !t.pinned).map(|t| t.id).collect()
+    }
+
+    /// Repetidas (misma URL) que se pueden cerrar. Queda una de cada: una fijada,
+    /// o la del menú, o la activa, o la primera. Las fijadas nunca se cierran.
+    pub fn duplicates(&self, preferred: u32) -> Vec<u32> {
+        let rank = |t: &Tab| (!t.pinned, t.id != preferred, t.id != self.active);
+        self.list
+            .iter()
+            .filter(|t| !t.pinned)
+            .filter(|t| {
+                let keeper = self.list.iter().filter(|o| o.url == t.url).min_by_key(|o| rank(o));
+                keeper.is_some_and(|k| k.id != t.id)
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Cierra varias; si la activa está entre ellas, pasa a `fallback`.
+    pub fn close_many(&mut self, ids: &[u32], fallback: u32) {
+        if ids.contains(&self.active) {
+            self.active = fallback;
+        }
+        for id in ids {
+            self.close(*id);
+        }
     }
 
     pub fn pinned_count(&self) -> usize {
@@ -113,7 +169,7 @@ pub fn resolve_input(input: &str) -> String {
             _ => q.push_str(&format!("%{b:02X}")),
         }
     }
-    format!("{HOME}/search?q={q}")
+    format!("{SEARCH}{q}")
 }
 
 #[cfg(test)]
@@ -162,11 +218,34 @@ mod tests {
     }
 
     #[test]
+    fn context_menu_operations() {
+        let mut t = Tabs::default();
+        let p = t.add("a", "", true, 1.0);
+        let a = t.add("a", "", false, 1.0);
+        let b = t.add("b", "", false, 1.0);
+        let c = t.add("b", "", false, 1.0);
+        t.active = c;
+        assert_eq!(t.duplicates(b), vec![a, c]);
+        assert_eq!(t.duplicates(a), vec![a, b]);
+        assert_eq!(t.others(b), vec![a, c]);
+        assert_eq!(t.right_of(a), vec![b, c]);
+        let n = t.insert_right(a, HOME);
+        assert_eq!(order(&t), vec![p, a, n, b, c]);
+        let m = t.insert_right(p, HOME);
+        assert_eq!(order(&t), vec![p, m, a, n, b, c]);
+        t.close_many(&[n, c, m], a);
+        assert_eq!(order(&t), vec![p, a, b]);
+        assert_eq!(t.active, a);
+    }
+
+    #[test]
     fn address_bar() {
         assert_eq!(resolve_input("example.com/x"), "https://example.com/x");
         assert_eq!(resolve_input("http://a.b"), "http://a.b");
         assert_eq!(resolve_input("hola mundo"), "https://www.google.com/search?q=hola+mundo");
         assert_eq!(resolve_input("javascript:alert(1)"), "https://www.google.com/search?q=javascript%3Aalert%281%29");
         assert_eq!(resolve_input("  "), HOME);
+        assert!(is_home(HOME));
+        assert!(!is_home("https://sleipnir.invalid.example.com/"));
     }
 }

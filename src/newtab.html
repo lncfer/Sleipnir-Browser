@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer">
+<title>Nueva pestaña</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#16161a;color:#e8e8ee;font:15px "Segoe UI Variable Text","Segoe UI",sans-serif;color-scheme:dark}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:0 20px 12vh}
+h1{display:flex;align-items:center;gap:14px;font-size:52px;font-weight:600;letter-spacing:-1px;user-select:none}
+h1 span{display:flex;align-items:center;justify-content:center;width:56px;height:56px;border-radius:16px;background:#8b7cf6;color:#16161a;font-size:34px}
+form{display:flex;align-items:center;gap:12px;width:100%;max-width:580px;height:50px;padding:0 20px;border:1px solid #2d2d36;border-radius:25px;background:#222229}
+form:focus-within{border-color:#8b7cf6}
+svg{flex:none;width:18px;height:18px;fill:none;stroke:#8d8d9b;stroke-width:2;stroke-linecap:round}
+input{flex:1;min-width:0;height:100%;border:0;background:none;color:inherit;font:inherit;outline:none}
+input::-webkit-search-cancel-button{display:none}
+#camera{display:flex;flex:none;align-items:center;justify-content:center;width:34px;height:34px;margin-right:-10px;border:0;border-radius:50%;background:none;cursor:pointer}
+#camera:hover{background:#2d2d36}
+#camera svg{width:20px;height:20px;stroke:#8b7cf6;stroke-linejoin:round}
+#lens{display:none}
+p{min-height:20px;margin-top:-14px;color:#8d8d9b;font-size:13px;text-align:center;user-select:none}
+body.drag form[role=search]{border:1px dashed #8b7cf6}
+</style>
+</head>
+<body>
+<h1><span>S</span>Sleipnir</h1>
+<form action="https://www.google.com/search" method="get" role="search">
+  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+  <input type="search" name="q" placeholder="Buscar en Google" aria-label="Buscar en Google" autocomplete="off" autofocus required>
+  <button type="button" id="camera" title="Buscar con una imagen" aria-label="Buscar con una imagen">
+    <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+  </button>
+</form>
+<p id="hint">Busca con una foto: pulsa la cámara, arrástrala aquí o pégala con Ctrl+V</p>
+<!-- Envío directo a Google Lens: la imagen solo sale del equipo cuando el usuario la elige. -->
+<form id="lens" method="post" enctype="multipart/form-data">
+  <input type="file" id="file" name="encoded_image" accept="image/*">
+</form>
+<script>
+const file = document.getElementById('file'), hint = document.getElementById('hint'), help = hint.textContent;
+const lens = document.getElementById('lens');
+
+function search() {
+  const image = file.files[0];
+  if (!image) return;
+  if (!image.type.startsWith('image/')) { hint.textContent = 'Ese archivo no es una imagen.'; return; }
+  if (image.size > 20 * 1024 * 1024) { hint.textContent = 'La imagen supera los 20 MB.'; return; }
+  hint.textContent = 'Subiendo la imagen a Google Lens…';
+  lens.action = 'https://lens.google.com/v3/upload?ep=ccm&s=&st=' + Date.now();
+  lens.submit();
+}
+function take(files) {
+  if (!files || !files.length) return false;
+  const one = new DataTransfer();
+  one.items.add(files[0]);
+  file.files = one.files;
+  search();
+  return true;
+}
+
+document.getElementById('camera').onclick = () => file.click();
+file.onchange = search;
+document.addEventListener('paste', e => { if (take(e.clipboardData.files)) e.preventDefault(); });
+const hasFiles = e => e.dataTransfer.types.includes('Files');
+document.addEventListener('dragover', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  document.body.classList.add('drag');
+});
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
+document.addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  document.body.classList.remove('drag');
+  take(e.dataTransfer.files);
+});
+// Al volver con "Atrás" se limpia, para poder elegir la misma imagen otra vez.
+addEventListener('pageshow', () => { lens.reset(); hint.textContent = help; });
+</script>
+</body>
+</html>

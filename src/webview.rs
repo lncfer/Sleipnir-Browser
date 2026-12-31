@@ -1,6 +1,7 @@
 //! Envoltorios mínimos sobre WebView2.
 use crate::app::{Cmd, Key};
 use crate::blocker::Blocker;
+use crate::tabs::is_home;
 use crate::window::post;
 use std::cell::Cell;
 use std::path::Path;
@@ -14,6 +15,9 @@ use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND};
 use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+
+const NEW_TAB: &str = include_str!("newtab.html");
 
 pub fn environment(data_dir: &Path) -> Result<ICoreWebView2Environment, String> {
     // Menos procesos de renderizado = menos RAM.
@@ -88,6 +92,36 @@ impl View {
         }
     }
 
+    /// Ejecuta JavaScript y entrega el resultado (en JSON). No requiere mensajes web.
+    pub fn eval(&self, js: &str, done: impl FnOnce(String) + 'static) {
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |code, json| {
+            done(if code.is_ok() { json } else { String::new() });
+            Ok(())
+        }));
+        unsafe {
+            let _ = self.web.ExecuteScript(&HSTRING::from(js), &handler);
+        }
+    }
+
+    /// Dirección real del documento, según WebView2.
+    pub fn source(&self) -> String {
+        let mut url = PWSTR::null();
+        unsafe {
+            if self.web.Source(&mut url).is_err() {
+                return String::new();
+            }
+        }
+        take_pwstr(url)
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        unsafe {
+            if let Ok(w8) = self.web.cast::<ICoreWebView2_8>() {
+                let _ = w8.SetIsMuted(muted);
+            }
+        }
+    }
+
     pub fn playing_audio(&self) -> bool {
         let mut playing = BOOL::default();
         unsafe {
@@ -147,6 +181,7 @@ fn shortcut(vk: u32) -> Option<Key> {
         0x4C => Key::Address,
         0x44 => Key::Favorite,
         0x48 => Key::Panel,
+        0x52 if !down(VK_SHIFT.0) => Key::Reload, // Ctrl+Shift+R sigue siendo recarga forzada
         0x09 if down(VK_SHIFT.0) => Key::PrevTab,
         0x09 => Key::NextTab,
         0xBB | 0x6B => Key::ZoomIn,
@@ -214,12 +249,16 @@ pub fn tab_events(
         web.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
-                if !enabled.get() {
-                    return Ok(());
-                }
                 let mut uri = PWSTR::null();
                 args.Request()?.Uri(&mut uri)?;
-                if blocker.is_blocked(&take_pwstr(uri)) {
+                let uri = take_pwstr(uri);
+                if is_home(&uri) {
+                    // Nueva pestaña: se sirve desde el ejecutable, con o sin bloqueador.
+                    let page = SHCreateMemStream(Some(NEW_TAB.as_bytes()));
+                    let response = env.CreateWebResourceResponse(
+                        page.as_ref(), 200, w!("OK"), w!("Content-Type: text/html; charset=utf-8"))?;
+                    args.SetResponse(&response)?;
+                } else if enabled.get() && blocker.is_blocked(&uri) {
                     let response = env.CreateWebResourceResponse(None::<&IStream>, 403, w!("Blocked"), w!(""))?;
                     args.SetResponse(&response)?;
                     count.set(count.get().saturating_add(1));

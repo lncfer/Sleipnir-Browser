@@ -1,4 +1,5 @@
-//! Persistencia en JSON dentro de %LOCALAPPDATA%\Ligero.
+//! Persistencia en JSON dentro de %LOCALAPPDATA%\Sleipnir.
+use crate::tabs::is_home;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
@@ -10,6 +11,8 @@ pub struct SavedTab {
     pub title: String,
     pub pinned: bool,
     pub zoom: f64,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -30,6 +33,9 @@ pub struct Store {
     /// Orden cronológico: lo más nuevo al final.
     pub history: Vec<Entry>,
     pub favorites: Vec<Entry>,
+    pub reading: Vec<Entry>,
+    /// Orígenes silenciados desde el menú de pestaña.
+    pub muted_sites: Vec<String>,
     history_dirty: bool,
 }
 
@@ -40,11 +46,24 @@ fn now() -> u64 {
 impl Store {
     pub fn open() -> Self {
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("Ligero");
+        // Conserva los datos de versiones anteriores, que usaban la carpeta "Ligero".
+        let (old, mut dir) = (base.join("Ligero"), base.join("Sleipnir"));
+        if !dir.exists() && old.exists() && fs::rename(&old, &dir).is_err() {
+            dir = old; // en uso: se sigue con la anterior y se migrará en otro arranque
+        }
         let _ = fs::create_dir_all(&dir);
-        let mut store = Store { dir, history: Vec::new(), favorites: Vec::new(), history_dirty: false };
+        let mut store = Store {
+            dir,
+            history: Vec::new(),
+            favorites: Vec::new(),
+            reading: Vec::new(),
+            muted_sites: Vec::new(),
+            history_dirty: false,
+        };
         store.history = store.load("historial.json");
         store.favorites = store.load("favoritos.json");
+        store.reading = store.load("lectura.json");
+        store.muted_sites = store.load("silenciados.json");
         store
     }
 
@@ -69,7 +88,7 @@ impl Store {
     }
 
     pub fn visit(&mut self, url: &str, title: &str) {
-        if !url.starts_with("http") {
+        if !url.starts_with("http") || is_home(url) {
             return;
         }
         match self.history.last_mut() {
@@ -109,5 +128,40 @@ impl Store {
             self.favorites.push(Entry { url: url.into(), title: title.into(), time: now() });
         }
         self.save("favoritos.json", &self.favorites);
+    }
+
+    /// Añade a favoritos las que falten, con una sola escritura.
+    pub fn add_favorites<'a>(&mut self, pages: impl Iterator<Item = (&'a str, &'a str)>) {
+        for (url, title) in pages {
+            if !is_home(url) && !self.is_favorite(url) {
+                self.favorites.push(Entry { url: url.into(), title: title.into(), time: now() });
+            }
+        }
+        self.save("favoritos.json", &self.favorites);
+    }
+
+    pub fn add_reading(&mut self, url: &str, title: &str) {
+        if !is_home(url) && !self.reading.iter().any(|e| e.url == url) {
+            self.reading.push(Entry { url: url.into(), title: title.into(), time: now() });
+            self.save("lectura.json", &self.reading);
+        }
+    }
+
+    pub fn remove_reading(&mut self, url: &str) {
+        self.reading.retain(|e| e.url != url);
+        self.save("lectura.json", &self.reading);
+    }
+
+    pub fn is_muted_site(&self, origin: &str) -> bool {
+        self.muted_sites.iter().any(|s| s == origin)
+    }
+
+    pub fn toggle_muted_site(&mut self, origin: &str) {
+        if self.is_muted_site(origin) {
+            self.muted_sites.retain(|s| s != origin);
+        } else {
+            self.muted_sites.push(origin.into());
+        }
+        self.save("silenciados.json", &self.muted_sites);
     }
 }
